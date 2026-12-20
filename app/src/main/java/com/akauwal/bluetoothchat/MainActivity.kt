@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Button
+import android.widget.EditText
 import android.widget.Toast
 
 class MainActivity : Activity() {
@@ -32,6 +33,11 @@ class MainActivity : Activity() {
     private var adapter: BluetoothAdapter? = null
     private val devices = linkedMapOf<String, BluetoothDevice>()
     private var receiverRegistered = false
+    private var chatService: BluetoothChatService? = null
+    private var chatConnected = false
+    private val chatMessages = mutableListOf<String>()
+    private lateinit var chatInput: EditText
+    private var pendingBluetoothAction: (() -> Unit)? = null
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -85,6 +91,150 @@ class MainActivity : Activity() {
         setTextColor(color)
     }
 
+    private fun prepareChatService(): BluetoothChatService? {
+        val bluetooth = adapter ?: return null
+        if (chatService != null) return chatService
+
+        chatService = BluetoothChatService(
+            bluetooth,
+            object : BluetoothChatService.Listener {
+                override fun onStatus(message: String) {
+                    showStatus(message)
+                    toast(message)
+                }
+
+                override fun onMessage(message: String) {
+                    chatMessages.add("Other: $message")
+                    if (::chatInput.isInitialized) showChatScreen()
+                }
+
+                override fun onConnected(deviceName: String) {
+                    chatConnected = true
+                    chatMessages.add("Connected to $deviceName")
+                    showChatScreen()
+                    toast("Connected to $deviceName")
+                }
+                override fun onDisconnected() {
+                    chatConnected = false
+                    chatMessages.add("Disconnected")
+                    if (::chatInput.isInitialized) showChatScreen()
+                }
+            }
+        )
+        return chatService
+    }
+
+    private fun startHosting() {
+        runWithBluetoothPermissions {
+            try {
+                val service = prepareChatService()
+                if (service == null) {
+                    showStatus("Bluetooth is unavailable.")
+                    return@runWithBluetoothPermissions
+                }
+                service.startServer()
+                showStatus("Waiting for another phone...")
+                toast("Your phone is waiting for a connection.")
+            } catch (_: SecurityException) {
+                showStatus("Bluetooth permission is missing.")
+            }
+        }
+    }
+
+    private fun connectToDevice(device: BluetoothDevice) {
+        runWithBluetoothPermissions {
+            try {
+                val service = prepareChatService()
+                if (service == null) {
+                    showStatus("Bluetooth is unavailable.")
+                    return@runWithBluetoothPermissions
+                }
+                service.connect(device)
+                showStatus("Connecting to ${device.name ?: "phone"}...")
+            } catch (_: SecurityException) {
+                showStatus("Bluetooth permission is missing.")
+            }
+        }
+    }
+
+    private fun showChatScreen() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(16, 20, 16, 15)
+            setBackgroundColor(bg)
+        }
+
+        root.addView(label("AK BLUETOOTH CHAT", 22f, white))
+        root.addView(
+            label(
+                if (chatConnected) "Connected" else "Disconnected",
+                14f,
+                if (chatConnected) Color.GREEN else Color.YELLOW
+            )
+        )
+
+        val scroll = ScrollView(this)
+        val messages = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 15, 0, 15)
+        }
+
+        if (chatMessages.isEmpty()) {
+            messages.addView(label("No messages yet.", 15f, grey))
+        } else {
+            for (message in chatMessages) {
+                messages.addView(label(message, 16f, white))
+                messages.addView(label(" ", 5f, grey))
+            }
+        }
+
+        scroll.addView(messages)
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+
+        chatInput = EditText(this).apply {
+            hint = "Type a message..."
+            setTextColor(white)
+            setHintTextColor(grey)
+            setSingleLine(true)
+        }
+
+        inputRow.addView(chatInput, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val send = Button(this).apply {
+            text = "SEND"
+            setOnClickListener { sendChatMessage() }
+        }
+        inputRow.addView(send)
+        root.addView(inputRow)
+
+        val back = Button(this).apply {
+            text = "BACK TO DEVICES"
+            setOnClickListener { showBluetoothScreen() }
+        }
+        root.addView(back)
+
+        setContentView(root)
+        scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    private fun sendChatMessage() {
+        val message = chatInput.text.toString().trim()
+        if (message.isEmpty()) return
+
+        if (!chatConnected) {
+            toast("Connect to another phone first.")
+            return
+        }
+
+        chatService?.sendMessage(message)
+        chatMessages.add("You: $message")
+        showChatScreen()
+    }
+
     private fun showHome() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -100,7 +250,6 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 25, 0, 10)
         }
-
         content.addView(label("Welcome to AK Chat!", 23f, white))
         content.addView(label("Offline Bluetooth Messenger", 15f, grey))
 
@@ -168,6 +317,12 @@ class MainActivity : Activity() {
         }
         root.addView(scan)
 
+        val host = Button(this).apply {
+            text = "START WAITING"
+            setOnClickListener { startHosting() }
+        }
+        root.addView(host)
+
         val back = Button(this).apply {
             text = "BACK TO HOME"
             setOnClickListener { showHome() }
@@ -193,6 +348,10 @@ class MainActivity : Activity() {
     }
 
     private fun checkPermissionsAndScan() {
+        runWithBluetoothPermissions { startScan() }
+    }
+
+    private fun runWithBluetoothPermissions(action: () -> Unit) {
         val required = if (Build.VERSION.SDK_INT >= 31) {
             arrayOf(
                 Manifest.permission.BLUETOOTH_SCAN,
@@ -207,9 +366,10 @@ class MainActivity : Activity() {
         }
 
         if (missing.isNotEmpty()) {
+            pendingBluetoothAction = action
             requestPermissions(missing.toTypedArray(), 100)
         } else {
-            startScan()
+            action()
         }
     }
 
@@ -218,18 +378,17 @@ class MainActivity : Activity() {
         permissions: Array<out String>,
         grantResults: IntArray
     ) {
-        super.onRequestPermissionsResult(
-            requestCode, permissions, grantResults
-        )
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
 
         if (requestCode == 100) {
             if (grantResults.isNotEmpty() &&
-                grantResults.all {
-                    it == PackageManager.PERMISSION_GRANTED
-                }
+                grantResults.all { it == PackageManager.PERMISSION_GRANTED }
             ) {
-                startScan()
+                val action = pendingBluetoothAction
+                pendingBluetoothAction = null
+                action?.invoke()
             } else {
+                pendingBluetoothAction = null
                 showStatus("Bluetooth permission denied.")
             }
         }
@@ -322,6 +481,7 @@ class MainActivity : Activity() {
 
             val params = LinearLayout.LayoutParams(-1, -2)
             params.bottomMargin = 10
+            item.setOnClickListener { connectToDevice(device) }
             content.addView(item, params)
         }
     }
@@ -347,6 +507,7 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
         }
 
+        chatService?.stop()
         super.onDestroy()
     }
 }
