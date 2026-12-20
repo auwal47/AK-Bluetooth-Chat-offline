@@ -1,14 +1,23 @@
 package com.akauwal.bluetoothchat
 
+import android.Manifest
 import android.app.Activity
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.graphics.Color
 import android.view.Gravity
-import android.view.View
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Button
 import android.widget.Toast
 
 class MainActivity : Activity() {
@@ -18,134 +27,326 @@ class MainActivity : Activity() {
     private val white = Color.WHITE
     private val grey = Color.LTGRAY
 
+    private lateinit var content: LinearLayout
+    private lateinit var status: TextView
+    private var adapter: BluetoothAdapter? = null
+    private val devices = linkedMapOf<String, BluetoothDevice>()
+    private var receiverRegistered = false
+
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                BluetoothDevice.ACTION_FOUND -> {
+                    val device = if (Build.VERSION.SDK_INT >= 33) {
+                        intent.getParcelableExtra(
+                            BluetoothDevice.EXTRA_DEVICE,
+                            BluetoothDevice::class.java
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra<BluetoothDevice>(
+                            BluetoothDevice.EXTRA_DEVICE
+                        )
+                    }
+
+                    device?.let {
+                        try {
+                            devices[it.address] = it
+                            showDevices()
+                        } catch (_: SecurityException) {
+                            showStatus("Bluetooth permission missing.")
+                        }
+                    }
+                }
+
+                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                    showStatus("Search finished: ${devices.size} device(s).")
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val manager = getSystemService(
+            Context.BLUETOOTH_SERVICE
+        ) as BluetoothManager
+        adapter = manager.adapter
+        showHome()
+    }
 
+    private fun label(
+        value: String,
+        size: Float,
+        color: Int
+    ) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+    }
+
+    private fun showHome() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            setPadding(20, 25, 20, 20)
             setBackgroundColor(bg)
         }
 
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(22, 25, 22, 20)
-            setBackgroundColor(green)
-        }
-
-        header.addView(label("AK BLUETOOTH CHAT", 24f, white))
-        header.addView(label("Connect Nearby. Chat Freely.", 14f, white))
-
-        root.addView(header)
+        root.addView(label("AK BLUETOOTH CHAT", 24f, white))
+        root.addView(label("Connect Nearby. Chat Freely.", 15f, grey))
 
         val scroll = ScrollView(this)
-        val content = LinearLayout(this).apply {
+        content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(20, 22, 20, 25)
+            setPadding(0, 25, 0, 10)
         }
 
         content.addView(label("Welcome to AK Chat!", 23f, white))
-        content.addView(label(
-            "Your private offline messaging space.",
-            15f, grey
-        ))
+        content.addView(label("Offline Bluetooth Messenger", 15f, grey))
 
-        val status = label(
-            "● Bluetooth: Not connected",
-            15f, Color.rgb(255, 193, 7)
-        )
-        status.setPadding(0, 25, 0, 20)
-        content.addView(status)
+        addMenu("Chats", "Your conversations") {
+            toast("Chat will be added after connection.")
+        }
 
-        content.addView(sectionTitle("MESSAGING"))
+        addMenu("Connect Bluetooth", "Find nearby devices") {
+            showBluetoothScreen()
+        }
 
-        addMenu(content, "💬  Chats", "Open your conversations")
-        addMenu(content, "🔵  Connect Bluetooth", "Find and connect nearby devices")
-        addMenu(content, "👥  Groups", "Create or join a group (up to 10 people)")
+        addMenu("Groups", "Create or join a group") {
+            toast("Group chat will be added next.")
+        }
 
-        content.addView(sectionTitle("MORE"))
+        addMenu("My Profile", "Your profile") {
+            toast("Profile will be added next.")
+        }
 
-        addMenu(content, "👤  My Profile", "Your name and profile")
-        addMenu(content, "ℹ️  About AK", "Developed by Ak Auwal")
-
-        val note = label(
-            "Messages will work without internet after Bluetooth connection is implemented.",
-            13f, grey
-        )
-        note.setPadding(5, 25, 5, 20)
-        content.addView(note)
+        addMenu("About AK", "Developed by Ak Auwal") {
+            toast("AK Bluetooth Chat")
+        }
 
         scroll.addView(content)
         root.addView(
             scroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
-            )
+            LinearLayout.LayoutParams(-1, 0, 1f)
         )
-
-        val footer = label("Developed by Ak Auwal", 13f, grey)
-        footer.gravity = Gravity.CENTER
-        footer.setPadding(10, 14, 10, 14)
-        root.addView(footer)
-
+        root.addView(label("Developed by Ak Auwal", 13f, grey))
         setContentView(root)
     }
 
-    private fun label(
-        textValue: String,
-        size: Float,
-        color: Int
-    ): TextView {
-        return TextView(this).apply {
-            text = textValue
-            textSize = size
-            setTextColor(color)
-        }
-    }
-
-    private fun sectionTitle(textValue: String): TextView {
-        return label(textValue, 13f, Color.rgb(37, 211, 102)).apply {
-            setPadding(5, 25, 5, 12)
-        }
-    }
-
     private fun addMenu(
-        parent: LinearLayout,
         title: String,
-        description: String
+        description: String,
+        action: () -> Unit
     ) {
-        val card = LinearLayout(this).apply {
+        val item = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(18, 16, 18, 16)
+            setPadding(18, 18, 18, 18)
             setBackgroundColor(Color.rgb(32, 45, 52))
+            addView(label(title, 18f, white))
+            addView(label(description, 13f, grey))
+            setOnClickListener { action() }
         }
 
-        card.addView(label(title, 18f, white))
-        val detail = label(description, 13f, grey)
-        detail.setPadding(0, 6, 0, 0)
-        card.addView(detail)
+        val params = LinearLayout.LayoutParams(-1, -2)
+        params.bottomMargin = 12
+        content.addView(item, params)
+    }
 
-        card.setOnClickListener {
-            val message = when {
-                title.contains("Connect Bluetooth") ->
-                    "Bluetooth connection will be added in the next step."
-                title.contains("Chats") ->
-                    "Chat screen will be added next."
-                title.contains("Groups") ->
-                    "Group chat will be added next."
-                title.contains("Profile") ->
-                    "Profile screen will be added next."
-                else ->
-                    "AK Bluetooth Chat - Developed by Ak Auwal."
+    private fun showBluetoothScreen() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(18, 20, 18, 15)
+            setBackgroundColor(bg)
+        }
+
+        root.addView(label("Bluetooth Devices", 24f, white))
+        root.addView(label("Find nearby phones", 14f, grey))
+
+        val scan = Button(this).apply {
+            text = "SCAN FOR DEVICES"
+            setOnClickListener { checkPermissionsAndScan() }
+        }
+        root.addView(scan)
+
+        val back = Button(this).apply {
+            text = "BACK TO HOME"
+            setOnClickListener { showHome() }
+        }
+        root.addView(back)
+
+        status = label("Ready to search.", 15f, Color.YELLOW)
+        status.setPadding(0, 15, 0, 15)
+        root.addView(status)
+
+        val scroll = ScrollView(this)
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        scroll.addView(content)
+        root.addView(
+            scroll,
+            LinearLayout.LayoutParams(-1, 0, 1f)
+        )
+
+        setContentView(root)
+        showDevices()
+    }
+
+    private fun checkPermissionsAndScan() {
+        val required = if (Build.VERSION.SDK_INT >= 31) {
+            arrayOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT
+            )
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+
+        val missing = required.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+
+        if (missing.isNotEmpty()) {
+            requestPermissions(missing.toTypedArray(), 100)
+        } else {
+            startScan()
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(
+            requestCode, permissions, grantResults
+        )
+
+        if (requestCode == 100) {
+            if (grantResults.isNotEmpty() &&
+                grantResults.all {
+                    it == PackageManager.PERMISSION_GRANTED
+                }
+            ) {
+                startScan()
+            } else {
+                showStatus("Bluetooth permission denied.")
+            }
+        }
+    }
+
+    private fun startScan() {
+        val bluetooth = adapter
+
+        if (bluetooth == null) {
+            showStatus("Bluetooth is not supported.")
+            return
+        }
+
+        try {
+            if (!bluetooth.isEnabled) {
+                showStatus("Please turn on Bluetooth.")
+                return
             }
 
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            if (!receiverRegistered) {
+                val filter = IntentFilter().apply {
+                    addAction(BluetoothDevice.ACTION_FOUND)
+                    addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+                }
+
+                if (Build.VERSION.SDK_INT >= 33) {
+                    registerReceiver(
+                        receiver,
+                        filter,
+                        Context.RECEIVER_NOT_EXPORTED
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    registerReceiver(receiver, filter)
+                }
+
+                receiverRegistered = true
+            }
+
+            devices.clear()
+
+            for (device in bluetooth.bondedDevices) {
+                devices[device.address] = device
+            }
+
+            showDevices()
+            showStatus("Searching for nearby devices...")
+
+            if (bluetooth.isDiscovering) {
+                bluetooth.cancelDiscovery()
+            }
+
+            if (!bluetooth.startDiscovery()) {
+                showStatus("Could not start search. Try again.")
+            }
+
+        } catch (_: SecurityException) {
+            showStatus("Bluetooth permission is missing.")
+        }
+    }
+
+    private fun showDevices() {
+        content.removeAllViews()
+
+        content.addView(
+            label("AVAILABLE DEVICES", 14f, 0xFF25D366.toInt())
+        )
+
+        if (devices.isEmpty()) {
+            content.addView(
+                label("No devices found yet.", 14f, grey)
+            )
+            return
         }
 
-        val params = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-        params.bottomMargin = 12
-        parent.addView(card, params)
+        for (device in devices.values) {
+            val name = try {
+                device.name ?: "Unknown device"
+            } catch (_: SecurityException) {
+                "Bluetooth device"
+            }
+
+            val item = TextView(this).apply {
+                text = "$name\n${device.address}"
+                textSize = 16f
+                setTextColor(white)
+                setPadding(16, 18, 16, 18)
+                setBackgroundColor(Color.rgb(32, 45, 52))
+            }
+
+            val params = LinearLayout.LayoutParams(-1, -2)
+            params.bottomMargin = 10
+            content.addView(item, params)
+        }
+    }
+
+    private fun showStatus(message: String) {
+        if (::status.isInitialized) {
+            status.text = message
+        }
+    }
+
+    private fun toast(message: String) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    override fun onDestroy() {
+        try {
+            adapter?.cancelDiscovery()
+
+            if (receiverRegistered) {
+                unregisterReceiver(receiver)
+                receiverRegistered = false
+            }
+        } catch (_: Exception) {
+        }
+
+        super.onDestroy()
     }
 }
