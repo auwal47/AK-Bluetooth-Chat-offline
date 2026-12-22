@@ -20,6 +20,7 @@ import android.widget.TextView
 import android.widget.Button
 import android.widget.EditText
 import android.widget.Toast
+import org.json.JSONArray
 
 class MainActivity : Activity() {
 
@@ -36,6 +37,31 @@ class MainActivity : Activity() {
     private var chatService: BluetoothChatService? = null
     private var chatConnected = false
     private val chatMessages = mutableListOf<String>()
+
+    private fun saveChatHistory() {
+        val array = JSONArray()
+        chatMessages.forEach { array.put(it) }
+        getSharedPreferences("ak_chat_history", MODE_PRIVATE)
+            .edit()
+            .putString("messages", array.toString())
+            .apply()
+    }
+
+    private fun loadChatHistory() {
+        val saved = getSharedPreferences(
+            "ak_chat_history", MODE_PRIVATE
+        ).getString("messages", null) ?: return
+
+        try {
+            val array = JSONArray(saved)
+            chatMessages.clear()
+            for (i in 0 until array.length()) {
+                chatMessages.add(array.getString(i))
+            }
+        } catch (_: Exception) {
+            chatMessages.clear()
+        }
+    }
     private lateinit var chatInput: EditText
     private var pendingBluetoothAction: (() -> Unit)? = null
 
@@ -78,6 +104,7 @@ class MainActivity : Activity() {
             Context.BLUETOOTH_SERVICE
         ) as BluetoothManager
         adapter = manager.adapter
+        loadChatHistory()
         showHome()
     }
 
@@ -105,18 +132,21 @@ class MainActivity : Activity() {
 
                 override fun onMessage(message: String) {
                     chatMessages.add("Other: $message")
+                    saveChatHistory()
                     if (::chatInput.isInitialized) showChatScreen()
                 }
 
                 override fun onConnected(deviceName: String) {
                     chatConnected = true
                     chatMessages.add("Connected to $deviceName")
+                    saveChatHistory()
                     showChatScreen()
                     toast("Connected to $deviceName")
                 }
                 override fun onDisconnected() {
                     chatConnected = false
                     chatMessages.add("Disconnected")
+                    saveChatHistory()
                     if (::chatInput.isInitialized) showChatScreen()
                 }
             }
@@ -232,6 +262,7 @@ class MainActivity : Activity() {
 
         chatService?.sendMessage(message)
         chatMessages.add("You: $message")
+        saveChatHistory()
         showChatScreen()
     }
 
