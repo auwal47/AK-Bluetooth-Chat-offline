@@ -20,6 +20,7 @@ import android.widget.TextView
 import android.widget.Button
 import android.widget.EditText
 import android.widget.Toast
+import java.io.File
 import org.json.JSONArray
 
 class MainActivity : Activity() {
@@ -36,6 +37,10 @@ class MainActivity : Activity() {
     private var receiverRegistered = false
     private var chatService: BluetoothChatService? = null
     private var chatConnected = false
+    private lateinit var voiceManager: VoiceMessageManager
+    private lateinit var voiceButton: Button
+    private var isRecordingVoice = false
+    private var pendingVoiceAction: (() -> Unit)? = null
     private val chatMessages = mutableListOf<String>()
 
     private fun saveChatHistory() {
@@ -104,6 +109,7 @@ class MainActivity : Activity() {
             Context.BLUETOOTH_SERVICE
         ) as BluetoothManager
         adapter = manager.adapter
+        voiceManager = VoiceMessageManager(this)
         loadChatHistory()
         showHome()
     }
@@ -213,7 +219,26 @@ class MainActivity : Activity() {
             messages.addView(label("No messages yet.", 15f, grey))
         } else {
             for (message in chatMessages) {
-                messages.addView(label(message, 16f, white))
+                if (message.startsWith("VOICE_LOCAL:")) {
+                    val file = File(message.removePrefix("VOICE_LOCAL:"))
+                    if (file.exists()) {
+                        val play = Button(this).apply {
+                            text = "▶ PLAY VOICE MESSAGE"
+                            setOnClickListener {
+                                try {
+                                    voiceManager.play(file) { toast("Voice message finished.") }
+                                } catch (e: Exception) {
+                                    toast("Could not play voice message.")
+                                }
+                            }
+                        }
+                        messages.addView(play)
+                    } else {
+                        messages.addView(label("Voice recording unavailable.", 14f, grey))
+                    }
+                } else {
+                    messages.addView(label(message, 16f, white))
+                }
                 messages.addView(label(" ", 5f, grey))
             }
         }
@@ -239,6 +264,14 @@ class MainActivity : Activity() {
             setOnClickListener { sendChatMessage() }
         }
         inputRow.addView(send)
+
+        voiceButton = Button(this).apply {
+            text = if (isRecordingVoice) "STOP & SAVE" else "🎙 VOICE"
+            setOnClickListener {
+                if (isRecordingVoice) stopVoiceRecording() else requestVoiceRecording()
+            }
+        }
+        inputRow.addView(voiceButton)
         root.addView(inputRow)
 
         val back = Button(this).apply {
@@ -249,6 +282,41 @@ class MainActivity : Activity() {
 
         setContentView(root)
         scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    private fun requestVoiceRecording() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            startVoiceRecording()
+        } else {
+            pendingVoiceAction = { startVoiceRecording() }
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 200)
+        }
+    }
+
+    private fun startVoiceRecording() {
+        try {
+            voiceManager.startRecording()
+            isRecordingVoice = true
+            if (::voiceButton.isInitialized) voiceButton.text = "STOP & SAVE"
+            toast("Recording voice message...")
+        } catch (e: Exception) {
+            isRecordingVoice = false
+            toast("Could not start recording: ${e.message}")
+        }
+    }
+
+    private fun stopVoiceRecording() {
+        val file = voiceManager.stopRecording()
+        isRecordingVoice = false
+        if (file != null) {
+            chatMessages.add("VOICE_LOCAL:${file.absolutePath}")
+            saveChatHistory()
+            showChatScreen()
+            toast("Voice message saved. Tap PLAY to listen.")
+        } else {
+            if (::voiceButton.isInitialized) voiceButton.text = "🎙 VOICE"
+            toast("Recording was too short or failed.")
+        }
     }
 
     private fun sendChatMessage() {
@@ -411,6 +479,17 @@ class MainActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
 
+        if (requestCode == 200) {
+            val action = pendingVoiceAction
+            pendingVoiceAction = null
+            if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                action?.invoke()
+            } else {
+                toast("Microphone permission denied.")
+            }
+            return
+        }
+
         if (requestCode == 100) {
             if (grantResults.isNotEmpty() &&
                 grantResults.all { it == PackageManager.PERMISSION_GRANTED }
@@ -538,6 +617,7 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
         }
 
+        voiceManager.release()
         chatService?.stop()
         super.onDestroy()
     }
