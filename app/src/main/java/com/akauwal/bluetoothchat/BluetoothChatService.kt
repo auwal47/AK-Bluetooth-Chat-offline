@@ -19,7 +19,7 @@ class BluetoothChatService(
     interface Listener {
         fun onStatus(message: String)
         fun onMessage(message: String)
-        fun onConnected(deviceName: String)
+        fun onConnected(deviceName: String, deviceAddress: String)
         fun onDisconnected()
     }
 
@@ -27,7 +27,7 @@ class BluetoothChatService(
 
     private fun notifyStatus(message: String) { mainHandler.post { listener.onStatus(message) } }
     private fun notifyMessage(message: String) { mainHandler.post { listener.onMessage(message) } }
-    private fun notifyConnected(name: String) { mainHandler.post { listener.onConnected(name) } }
+    private fun notifyConnected(name: String, address: String) { mainHandler.post { listener.onConnected(name, address) } }
     private fun notifyDisconnected() { mainHandler.post { listener.onDisconnected() } }
 
     companion object {
@@ -125,13 +125,27 @@ class BluetoothChatService(
         connectedSocket = socket
         output = socket.outputStream
 
+        val remoteDevice = socket.remoteDevice
+
         val name = try {
-            socket.remoteDevice.name ?: "Bluetooth device"
+            remoteDevice.name ?: "Bluetooth device"
         } catch (_: Exception) {
             "Bluetooth device"
         }
 
-        notifyConnected(name)
+        val address = try {
+            remoteDevice.address
+        } catch (_: Exception) {
+            ""
+        }
+
+        if (address.isBlank()) {
+            notifyStatus("Could not identify the connected phone.")
+            closeConnection()
+            return
+        }
+
+        notifyConnected(name, address)
 
         try {
             val reader = BufferedReader(
@@ -152,9 +166,9 @@ class BluetoothChatService(
         }
     }
 
-    fun sendMessage(message: String) {
+    fun sendMessage(message: String, onResult: (Boolean) -> Unit) {
         thread(name = "AK-Bluetooth-Send") {
-            try {
+            val success = try {
                 val stream = output
                     ?: throw IllegalStateException("Not connected")
 
@@ -162,9 +176,14 @@ class BluetoothChatService(
                     stream.write((message + "\n").toByteArray(Charsets.UTF_8))
                     stream.flush()
                 }
-
+                true
             } catch (e: Exception) {
                 notifyStatus("Message failed to send.")
+                false
+            }
+
+            mainHandler.post {
+                onResult(success)
             }
         }
     }

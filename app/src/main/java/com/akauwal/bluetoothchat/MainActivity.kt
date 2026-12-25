@@ -42,24 +42,31 @@ class MainActivity : Activity() {
     private var isRecordingVoice = false
     private var pendingVoiceAction: (() -> Unit)? = null
     private val chatMessages = mutableListOf<String>()
+    private var currentChatId: String? = null
+    private var connectedPeerId: String? = null
+    private var currentContactName = "Bluetooth device"
 
     private fun saveChatHistory() {
+        val chatId = currentChatId ?: return
         val array = JSONArray()
         chatMessages.forEach { array.put(it) }
-        getSharedPreferences("ak_chat_history", MODE_PRIVATE)
+
+        getSharedPreferences("ak_chat_history_$chatId", MODE_PRIVATE)
             .edit()
             .putString("messages", array.toString())
             .apply()
     }
 
-    private fun loadChatHistory() {
+    private fun loadChatHistory(chatId: String) {
+        currentChatId = chatId
+        chatMessages.clear()
+
         val saved = getSharedPreferences(
-            "ak_chat_history", MODE_PRIVATE
+            "ak_chat_history_$chatId", MODE_PRIVATE
         ).getString("messages", null) ?: return
 
         try {
             val array = JSONArray(saved)
-            chatMessages.clear()
             for (i in 0 until array.length()) {
                 chatMessages.add(array.getString(i))
             }
@@ -67,6 +74,58 @@ class MainActivity : Activity() {
             chatMessages.clear()
         }
     }
+
+    private fun appendMessageForPeer(peerId: String, message: String) {
+        val prefs = getSharedPreferences(
+            "ak_chat_history_$peerId", MODE_PRIVATE
+        )
+
+        val array = try {
+            JSONArray(prefs.getString("messages", "[]"))
+        } catch (_: Exception) {
+            JSONArray()
+        }
+
+        array.put(message)
+
+        prefs.edit()
+            .putString("messages", array.toString())
+            .apply()
+
+        if (currentChatId == peerId) {
+            chatMessages.add(message)
+            if (::chatInput.isInitialized) showChatScreen()
+        }
+    }
+
+    private fun saveChatContact(address: String, name: String) {
+        val prefs = getSharedPreferences("ak_chat_contacts", MODE_PRIVATE)
+        val contacts = try {
+            JSONArray(prefs.getString("contacts", "[]"))
+        } catch (_: Exception) {
+            JSONArray()
+        }
+
+        var found = false
+        for (i in 0 until contacts.length()) {
+            val contact = contacts.optJSONObject(i) ?: continue
+            if (contact.optString("address") == address) {
+                contact.put("name", name)
+                found = true
+                break
+            }
+        }
+
+        if (!found) {
+            val contact = org.json.JSONObject()
+            contact.put("address", address)
+            contact.put("name", name)
+            contacts.put(contact)
+        }
+
+        prefs.edit().putString("contacts", contacts.toString()).apply()
+    }
+
     private lateinit var chatInput: EditText
     private var pendingBluetoothAction: (() -> Unit)? = null
 
@@ -110,7 +169,6 @@ class MainActivity : Activity() {
         ) as BluetoothManager
         adapter = manager.adapter
         voiceManager = VoiceMessageManager(this)
-        loadChatHistory()
         showHome()
     }
 
@@ -137,22 +195,31 @@ class MainActivity : Activity() {
                 }
 
                 override fun onMessage(message: String) {
-                    chatMessages.add("Other: $message")
-                    saveChatHistory()
-                    if (::chatInput.isInitialized) showChatScreen()
+                    val peerId = connectedPeerId ?: return
+                    appendMessageForPeer(peerId, "Other: $message")
                 }
 
-                override fun onConnected(deviceName: String) {
+                override fun onConnected(deviceName: String, deviceAddress: String) {
                     chatConnected = true
+                    connectedPeerId = deviceAddress
+                    currentContactName = deviceName
+                    loadChatHistory(deviceAddress)
+                    saveChatContact(deviceAddress, deviceName)
                     chatMessages.add("Connected to $deviceName")
                     saveChatHistory()
                     showChatScreen()
                     toast("Connected to $deviceName")
                 }
+
                 override fun onDisconnected() {
+                    val peerId = connectedPeerId
                     chatConnected = false
-                    chatMessages.add("Disconnected")
-                    saveChatHistory()
+                    connectedPeerId = null
+
+                    if (peerId != null) {
+                        appendMessageForPeer(peerId, "Disconnected")
+                    }
+
                     if (::chatInput.isInitialized) showChatScreen()
                 }
             }
@@ -285,6 +352,11 @@ class MainActivity : Activity() {
     }
 
     private fun requestVoiceRecording() {
+        if (!chatConnected || connectedPeerId == null || currentChatId != connectedPeerId) {
+            toast("Connect to this contact before recording.")
+            return
+        }
+
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             startVoiceRecording()
         } else {
@@ -294,6 +366,11 @@ class MainActivity : Activity() {
     }
 
     private fun startVoiceRecording() {
+        if (!chatConnected || connectedPeerId == null || currentChatId != connectedPeerId) {
+            toast("Connect to this contact before recording.")
+            return
+        }
+
         try {
             voiceManager.startRecording()
             isRecordingVoice = true
@@ -323,15 +400,77 @@ class MainActivity : Activity() {
         val message = chatInput.text.toString().trim()
         if (message.isEmpty()) return
 
-        if (!chatConnected) {
+        val peerId = connectedPeerId
+
+        if (!chatConnected || peerId == null) {
             toast("Connect to another phone first.")
             return
         }
 
-        chatService?.sendMessage(message)
-        chatMessages.add("You: $message")
-        saveChatHistory()
-        showChatScreen()
+        if (currentChatId != peerId) {
+            toast("Open the conversation with the connected phone first.")
+            return
+        }
+
+        chatInput.text.clear()
+
+        chatService?.sendMessage(message) { success ->
+            if (success && connectedPeerId == peerId && currentChatId == peerId) {
+                chatMessages.add("You: $message")
+                saveChatHistory()
+                showChatScreen()
+            } else if (!success) {
+                toast("Message was not sent. Please try again.")
+            }
+        }
+    }
+
+    private fun showChatsScreen() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(20, 25, 20, 20)
+            setBackgroundColor(bg)
+        }
+
+        root.addView(label("MY CHATS", 24f, white))
+
+        val prefs = getSharedPreferences("ak_chat_contacts", MODE_PRIVATE)
+        val contacts = try {
+            JSONArray(prefs.getString("contacts", "[]"))
+        } catch (_: Exception) {
+            JSONArray()
+        }
+
+        if (contacts.length() == 0) {
+            root.addView(label("No conversations yet. Connect to another phone to start chatting.", 16f, grey))
+        } else {
+            for (i in 0 until contacts.length()) {
+                val contact = contacts.optJSONObject(i) ?: continue
+                val address = contact.optString("address")
+                val name = contact.optString("name", "Bluetooth device")
+
+                val item = Button(this).apply {
+                    text = "$name\n$address"
+                    setTextColor(white)
+                    setBackgroundColor(green)
+                    setOnClickListener {
+                        currentContactName = name
+                        chatConnected = connectedPeerId == address
+                        loadChatHistory(address)
+                        showChatScreen()
+                    }
+                }
+
+                root.addView(item)
+            }
+        }
+
+        val back = Button(this).apply {
+            text = "BACK"
+            setOnClickListener { showHome() }
+        }
+        root.addView(back)
+        setContentView(root)
     }
 
     private fun showHome() {
@@ -353,7 +492,7 @@ class MainActivity : Activity() {
         content.addView(label("Offline Bluetooth Messenger", 15f, grey))
 
         addMenu("Chats", "Your conversations") {
-            toast("Chat will be added after connection.")
+            showChatsScreen()
         }
 
         addMenu("Connect Bluetooth", "Find nearby devices") {
