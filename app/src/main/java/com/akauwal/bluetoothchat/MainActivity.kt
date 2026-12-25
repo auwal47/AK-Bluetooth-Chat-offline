@@ -40,6 +40,7 @@ class MainActivity : Activity() {
     private lateinit var voiceManager: VoiceMessageManager
     private lateinit var voiceButton: Button
     private var isRecordingVoice = false
+    private var recordingPeerId: String? = null
     private var pendingVoiceAction: (() -> Unit)? = null
     private val chatMessages = mutableListOf<String>()
     private var currentChatId: String? = null
@@ -188,6 +189,7 @@ class MainActivity : Activity() {
 
         chatService = BluetoothChatService(
             bluetooth,
+            File(filesDir, "voice_messages"),
             object : BluetoothChatService.Listener {
                 override fun onStatus(message: String) {
                     showStatus(message)
@@ -197,6 +199,15 @@ class MainActivity : Activity() {
                 override fun onMessage(message: String) {
                     val peerId = connectedPeerId ?: return
                     appendMessageForPeer(peerId, "Other: $message")
+                }
+
+                override fun onVoiceMessage(file: File) {
+                    val peerId = connectedPeerId ?: return
+                    appendMessageForPeer(
+                        peerId,
+                        "VOICE_REMOTE:${file.absolutePath}"
+                    )
+                    toast("Voice message received. Tap PLAY to listen.")
                 }
 
                 override fun onConnected(deviceName: String, deviceAddress: String) {
@@ -286,14 +297,18 @@ class MainActivity : Activity() {
             messages.addView(label("No messages yet.", 15f, grey))
         } else {
             for (message in chatMessages) {
-                if (message.startsWith("VOICE_LOCAL:")) {
-                    val file = File(message.removePrefix("VOICE_LOCAL:"))
+                if (message.startsWith("VOICE_LOCAL:") ||
+                    message.startsWith("VOICE_REMOTE:")) {
+                    val filePath = message.substringAfter(":")
+                    val file = File(filePath)
                     if (file.exists()) {
                         val play = Button(this).apply {
                             text = "▶ PLAY VOICE MESSAGE"
                             setOnClickListener {
                                 try {
-                                    voiceManager.play(file) { toast("Voice message finished.") }
+                                    voiceManager.play(file) {
+                                        toast("Voice message finished.")
+                                    }
                                 } catch (e: Exception) {
                                     toast("Could not play voice message.")
                                 }
@@ -301,7 +316,7 @@ class MainActivity : Activity() {
                         }
                         messages.addView(play)
                     } else {
-                        messages.addView(label("Voice recording unavailable.", 14f, grey))
+                        messages.addView(label("Voice message unavailable.", 14f, grey))
                     }
                 } else {
                     messages.addView(label(message, 16f, white))
@@ -373,6 +388,7 @@ class MainActivity : Activity() {
 
         try {
             voiceManager.startRecording()
+            recordingPeerId = connectedPeerId
             isRecordingVoice = true
             if (::voiceButton.isInitialized) voiceButton.text = "STOP & SAVE"
             toast("Recording voice message...")
@@ -384,14 +400,37 @@ class MainActivity : Activity() {
 
     private fun stopVoiceRecording() {
         val file = voiceManager.stopRecording()
+        val peerId = recordingPeerId
+        recordingPeerId = null
         isRecordingVoice = false
+
+        if (::voiceButton.isInitialized) voiceButton.text = "🎙 VOICE"
+
         if (file != null) {
-            chatMessages.add("VOICE_LOCAL:${file.absolutePath}")
-            saveChatHistory()
-            showChatScreen()
-            toast("Voice message saved. Tap PLAY to listen.")
+            if (peerId != null) {
+                appendMessageForPeer(
+                    peerId,
+                    "VOICE_LOCAL:${file.absolutePath}"
+                )
+            }
+
+            if (peerId != null && chatConnected &&
+                connectedPeerId == peerId && chatService != null
+            ) {
+                toast("Voice message saved. Sending...")
+                chatService?.sendVoiceFile(file) { success ->
+                    if (success) {
+                        toast("Voice message sent successfully.")
+                    } else {
+                        toast("Sending failed. Your voice message is saved locally.")
+                    }
+                }
+            } else {
+                toast("Voice message saved locally. Connect to send it.")
+            }
+
+            if (currentChatId == peerId) showChatScreen()
         } else {
-            if (::voiceButton.isInitialized) voiceButton.text = "🎙 VOICE"
             toast("Recording was too short or failed.")
         }
     }
